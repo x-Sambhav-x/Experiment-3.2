@@ -1,0 +1,252 @@
+package com.example.demo;
+
+import jakarta.persistence.*;
+import org.springframework.boot.CommandLineRunner;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.annotation.*;
+import org.springframework.data.jpa.repository.*;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Single-file demo Spring Boot application containing:
+ * - Java-based configuration (AppConfig)
+ * - Hibernate entities (Student, Account)
+ * - Spring Data JPA repositories
+ * - Services demonstrating DI and @Transactional
+ * - CommandLineRunner to demo CRUD and transactional transfer
+ *
+ * Use the provided application.properties to choose H2 (default) or MySQL.
+ */
+@SpringBootApplication
+public class DemoApplication {
+
+    public static void main(String[] args) {
+        SpringApplication.run(DemoApplication.class, args);
+    }
+
+    // -----------------------
+    // Part A: Java-based DI
+    // -----------------------
+    @Configuration
+    static class AppConfig {
+
+        // Example of explicit @Bean wiring (though Spring will auto-wire most things).
+        @Bean
+        public DemoHelper demoHelper() {
+            return new DemoHelper("I am a DI-provided helper bean!");
+        }
+    }
+
+    static class DemoHelper {
+        private final String message;
+        public DemoHelper(String message) { this.message = message; }
+        public String getMessage() { return message; }
+    }
+
+    // -----------------------
+    // Part B: Student CRUD (Hibernate + Spring Data JPA)
+    // -----------------------
+    @Entity
+    @Table(name = "students")
+    static class Student {
+        @Id
+        @GeneratedValue(strategy = GenerationType.IDENTITY)
+        private Long id;
+
+        private String name;
+        private String email;
+        private Integer age;
+
+        // Constructors, getters, setters
+        public Student() {}
+        public Student(String name, String email, Integer age) {
+            this.name = name; this.email = email; this.age = age;
+        }
+
+        public Long getId() { return id; }
+        public void setId(Long id) { this.id = id; }
+        public String getName() { return name; }
+        public void setName(String name) { this.name = name; }
+        public String getEmail() { return email; }
+        public void setEmail(String email) { this.email = email; }
+        public Integer getAge() { return age; }
+        public void setAge(Integer age) { this.age = age; }
+
+        @Override
+        public String toString() {
+            return "Student{id=" + id + ", name='" + name + '\'' + ", email='" + email + '\'' + ", age=" + age + '}';
+        }
+    }
+
+    interface StudentRepository extends JpaRepository<Student, Long> {
+        List<Student> findByNameContainingIgnoreCase(String partial);
+    }
+
+    @Service
+    static class StudentService {
+        private final StudentRepository repo;
+        private final DemoHelper helper;
+
+        public StudentService(StudentRepository repo, DemoHelper helper) {
+            this.repo = repo; this.helper = helper;
+        }
+
+        public Student create(Student s) { return repo.save(s); }
+        public Optional<Student> find(Long id) { return repo.findById(id); }
+        public List<Student> listAll() { return repo.findAll(); }
+        public List<Student> searchByName(String q) { return repo.findByNameContainingIgnoreCase(q); }
+        public Student update(Long id, Student data) {
+            return repo.findById(id).map(s -> {
+                s.setName(data.getName());
+                s.setEmail(data.getEmail());
+                s.setAge(data.getAge());
+                return repo.save(s);
+            }).orElseThrow(() -> new RuntimeException("Student not found: " + id));
+        }
+        public void delete(Long id) { repo.deleteById(id); }
+        public String helperMessage() { return helper.getMessage(); }
+    }
+
+    // -----------------------
+    // Part C: Banking system + Transactions
+    // -----------------------
+    @Entity
+    @Table(name = "accounts")
+    static class Account {
+        @Id
+        @GeneratedValue(strategy = GenerationType.IDENTITY)
+        private Long id;
+
+        @Column(nullable = false, unique = true)
+        private String accountNumber;
+
+        @Column(nullable = false)
+        private BigDecimal balance;
+
+        // audit field
+        private LocalDateTime updatedAt;
+
+        public Account() {}
+        public Account(String accountNumber, BigDecimal balance) {
+            this.accountNumber = accountNumber; this.balance = balance; this.updatedAt = LocalDateTime.now();
+        }
+
+        public Long getId() { return id; }
+        public String getAccountNumber() { return accountNumber; }
+        public BigDecimal getBalance() { return balance; }
+        public void setBalance(BigDecimal balance) { this.balance = balance; this.updatedAt = LocalDateTime.now(); }
+        public LocalDateTime getUpdatedAt() { return updatedAt; }
+    }
+
+    interface AccountRepository extends JpaRepository<Account, Long> {
+        Optional<Account> findByAccountNumber(String accountNumber);
+    }
+
+    @Service
+    static class BankingService {
+        private final AccountRepository accountRepo;
+
+        public BankingService(AccountRepository accountRepo) {
+            this.accountRepo = accountRepo;
+        }
+
+        /**
+         * Transfer funds from srcAcc to destAcc. The method is transactional —
+         * any runtime exception will rollback both balance updates.
+         */
+        @Transactional
+        public void transfer(String srcAccNo, String destAccNo, BigDecimal amount) {
+            if (amount.compareTo(BigDecimal.ZERO) <= 0) {
+                throw new IllegalArgumentException("Transfer amount must be positive");
+            }
+
+            Account src = accountRepo.findByAccountNumber(srcAccNo)
+                    .orElseThrow(() -> new RuntimeException("Source account not found: " + srcAccNo));
+            Account dest = accountRepo.findByAccountNumber(destAccNo)
+                    .orElseThrow(() -> new RuntimeException("Destination account not found: " + destAccNo));
+
+            if (src.getBalance().compareTo(amount) < 0) {
+                throw new RuntimeException("Insufficient funds in account: " + srcAccNo);
+            }
+
+            // debit & credit
+            src.setBalance(src.getBalance().subtract(amount));
+            accountRepo.save(src);
+
+            // Introduce an artificial error condition that can be used to test rollback
+            if ("FAIL".equals(destAccNo)) {
+                // simulate unexpected exception after debit but before credit -> rollback expected
+                throw new RuntimeException("Simulated error to cause rollback");
+            }
+
+            dest.setBalance(dest.getBalance().add(amount));
+            accountRepo.save(dest);
+        }
+
+        public Account createAccount(String accNo, BigDecimal initial) {
+            return accountRepo.save(new Account(accNo, initial));
+        }
+
+        public List<Account> listAll() { return accountRepo.findAll(); }
+    }
+
+    // -----------------------
+    // CommandLineRunner: demo all parts
+    // -----------------------
+    @Bean
+    CommandLineRunner demoRunner(StudentService studentService, BankingService bankingService) {
+        return args -> {
+            System.out.println("=== DEMO: Dependency Injection (Part A) ===");
+            System.out.println("Helper message: " + studentService.helperMessage());
+
+            System.out.println("\n=== DEMO: Student CRUD (Part B) ===");
+            Student s1 = new Student("Alice", "alice@example.com", 21);
+            Student s2 = new Student("Bob", "bob@example.com", 22);
+            s1 = studentService.create(s1);
+            s2 = studentService.create(s2);
+            System.out.println("Created students: " + studentService.listAll());
+
+            System.out.println("Find by id: " + studentService.find(s1.getId()).orElse(null));
+            s1.setAge(23);
+            studentService.update(s1.getId(), s1);
+            System.out.println("After update: " + studentService.find(s1.getId()).orElse(null));
+
+            System.out.println("Search by name 'bo': " + studentService.searchByName("bo"));
+
+            System.out.println("\n=== DEMO: Banking + Transactions (Part C) ===");
+            // create accounts
+            bankingService.createAccount("A100", new BigDecimal("1000.00"));
+            bankingService.createAccount("B200", new BigDecimal("250.00"));
+            System.out.println("Accounts before transfer: " + bankingService.listAll());
+
+            // successful transfer
+            try {
+                System.out.println("Transferring 200 from A100 to B200 ...");
+                bankingService.transfer("A100", "B200", new BigDecimal("200.00"));
+                System.out.println("After successful transfer: " + bankingService.listAll());
+            } catch (Exception ex) {
+                System.err.println("Transfer failed: " + ex.getMessage());
+            }
+
+            // failing transfer to demonstrate rollback
+            try {
+                System.out.println("Transferring 100 from A100 to FAIL (simulate error) ...");
+                // create a dummy dest account number 'FAIL' is detected by code to throw (no account needed)
+                bankingService.transfer("A100", "FAIL", new BigDecimal("100.00"));
+            } catch (Exception ex) {
+                System.err.println("Expected simulated failure: " + ex.getMessage());
+            }
+            System.out.println("After failed transfer (balances must reflect rollback): " + bankingService.listAll());
+
+            // cleanup demo: delete a student
+            studentService.delete(s2.getId());
+            System.out.println("Students after deletion: " + studentService.listAll());
+        };
+    }
+}
